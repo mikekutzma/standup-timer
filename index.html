@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#10131a">
+  <title>Standup Timer</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <main class="timer" aria-labelledby="title">
+    <p class="eyebrow">Daily standup</p>
+    <h1 id="title">Your 30 seconds</h1>
+
+    <div class="duration-picker" aria-label="Timer duration">
+      <button class="duration-option" type="button" data-seconds="30" aria-pressed="true">30s</button>
+      <button class="duration-option" type="button" data-seconds="45" aria-pressed="false">45s</button>
+      <button class="duration-option" type="button" data-seconds="60" aria-pressed="false">60s</button>
+    </div>
+
+    <div class="clock" id="clock" role="timer" aria-live="off">
+      <svg viewBox="0 0 240 240" aria-hidden="true">
+        <circle class="track" cx="120" cy="120" r="104"></circle>
+        <circle class="progress" id="progress" cx="120" cy="120" r="104"></circle>
+      </svg>
+      <div class="readout">
+        <span id="time">0:30</span>
+        <span class="status" id="status">Ready</span>
+      </div>
+    </div>
+
+    <div class="controls">
+      <button class="primary" id="toggle" type="button">Start</button>
+      <button class="secondary" id="reset" type="button">Reset</button>
+    </div>
+
+    <p class="hint">Press <kbd>Space</kbd> to start or pause</p>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>
