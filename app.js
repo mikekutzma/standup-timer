@@ -1,4 +1,3 @@
-const DEFAULT_DURATION_MS = 30_000;
 const RADIUS = 104;
 const CIRCUMFERENCE = 2 * Math.PI * RADIUS;
 
@@ -9,26 +8,36 @@ const progress = document.querySelector("#progress");
 const heading = document.querySelector("#title");
 const toggle = document.querySelector("#toggle");
 const reset = document.querySelector("#reset");
+const sound = document.querySelector("#sound");
+const presence = document.querySelector("#presence");
 const durationOptions = document.querySelectorAll(".duration-option");
+const actor = crypto.randomUUID();
 
-let state = "ready";
-let durationMs = DEFAULT_DURATION_MS;
-let remainingMs = durationMs;
-let deadline = 0;
+let state = TimerState.initial();
 let animationFrame = 0;
 let completionTimer = 0;
+let shouldDing = false;
 let audioContext;
+let collaboration;
+let connectionGeneration = 0;
 
 progress.style.strokeDasharray = CIRCUMFERENCE;
 progress.style.strokeDashoffset = 0;
 
-function ensureAudio() {
-  audioContext ??= new AudioContext();
-  if (audioContext.state === "suspended") audioContext.resume();
+async function ensureAudio() {
+  try {
+    audioContext ??= new AudioContext();
+    if (audioContext.state === "suspended") await audioContext.resume();
+    sound.textContent = audioContext.state === "running" ? "Sound enabled" : "Enable sound";
+    sound.disabled = audioContext.state === "running";
+  } catch (error) {
+    sound.textContent = "Sound unavailable";
+    console.warn("Could not enable timer audio", error);
+  }
 }
 
 function ding() {
-  ensureAudio();
+  if (audioContext?.state !== "running") return;
   const now = audioContext.currentTime;
   const gain = audioContext.createGain();
   gain.gain.setValueAtTime(0.0001, now);
@@ -48,99 +57,118 @@ function ding() {
   }
 }
 
-function render() {
+function tick() {
+  cancelAnimationFrame(animationFrame);
+  clearTimeout(completionTimer);
+  animationFrame = 0;
+  completionTimer = 0;
+  const now = Date.now();
+  const remainingMs = TimerState.remaining(state, now);
+  const phase = TimerState.phase(state, now);
   const shownSeconds = Math.ceil(remainingMs / 1000);
   const minutes = Math.floor(shownSeconds / 60);
   const seconds = shownSeconds % 60;
   time.textContent = `${minutes}:${String(seconds).padStart(2, "0")}`;
-  progress.style.strokeDashoffset = CIRCUMFERENCE * (1 - remainingMs / durationMs);
-  clock.classList.toggle("finished", state === "finished");
-
+  progress.style.strokeDashoffset = CIRCUMFERENCE * (1 - remainingMs / state.durationMs);
+  clock.classList.toggle("finished", phase === "finished");
   status.textContent = {
     ready: "Ready",
     running: "Speaking",
     paused: "Paused",
     finished: "Time's up",
-  }[state];
-
-  toggle.textContent = state === "running" ? "Pause" : state === "finished" ? "Start again" : "Start";
+  }[phase];
+  toggle.textContent = phase === "running" ? "Pause" : phase === "finished" ? "Start again" : "Start";
+  heading.textContent = `Your ${state.durationMs / 1000} seconds`;
+  for (const option of durationOptions) {
+    option.setAttribute("aria-pressed", String(Number(option.dataset.seconds) * 1000 === state.durationMs));
+  }
   document.title = `${time.textContent} · Standup Timer`;
-}
 
-function finish() {
-  if (state !== "running") return;
-  cancelAnimationFrame(animationFrame);
-  clearTimeout(completionTimer);
-  animationFrame = 0;
-  completionTimer = 0;
-  remainingMs = 0;
-  state = "finished";
-  render();
-  ding();
-}
-
-function tick() {
-  remainingMs = Math.max(0, deadline - performance.now());
-  if (remainingMs === 0) {
-    finish();
-    return;
+  if (phase === "running") {
+    animationFrame = requestAnimationFrame(tick);
+    completionTimer = setTimeout(tick, remainingMs);
+  } else if (shouldDing) {
+    shouldDing = false;
+    if (phase === "finished") ding();
   }
-
-  render();
-  animationFrame = requestAnimationFrame(tick);
 }
 
-function start() {
-  ensureAudio();
-  if (state === "finished") remainingMs = durationMs;
-  state = "running";
-  deadline = performance.now() + remainingMs;
-  completionTimer = setTimeout(finish, remainingMs);
-  animationFrame = requestAnimationFrame(tick);
-  render();
+function applyState(next) {
+  state = next;
+  shouldDing = TimerState.phase(state, Date.now()) === "running";
+  tick();
 }
 
-function pause() {
-  cancelAnimationFrame(animationFrame);
-  clearTimeout(completionTimer);
-  remainingMs = Math.max(0, deadline - performance.now());
-  animationFrame = 0;
-  completionTimer = 0;
-  state = remainingMs === 0 ? "finished" : "paused";
-  render();
+function dispatch(command) {
+  void ensureAudio();
+  applyState(TimerState.change(state, command, actor, Date.now()));
+  collaboration?.publish(state);
 }
 
-function resetTimer() {
-  cancelAnimationFrame(animationFrame);
-  clearTimeout(completionTimer);
-  animationFrame = 0;
-  completionTimer = 0;
-  remainingMs = durationMs;
-  state = "ready";
-  render();
-}
-
-function selectDuration(option) {
-  const selectedDurationMs = Number(option.dataset.seconds) * 1000;
-  if (selectedDurationMs === durationMs) return;
-
-  durationMs = selectedDurationMs;
-  heading.textContent = `Your ${option.dataset.seconds} seconds`;
-  for (const durationOption of durationOptions) {
-    durationOption.setAttribute("aria-pressed", String(durationOption === option));
+async function connect() {
+  const generation = ++connectionGeneration;
+  presence.textContent = "Connecting to shared room…";
+  try {
+    const { joinRoom } = await import("https://esm.sh/trystero@0.25.4");
+    if (generation !== connectionGeneration) return;
+    const onError = (error) => {
+      presence.textContent = "Sync interrupted · timer works locally";
+      console.warn("Timer collaboration unavailable", error);
+    };
+    const room = joinRoom(
+      { appId: `standup-timer:${location.host}` },
+      "site-wide-v1",
+      { onJoinError: onError },
+    );
+    collaboration = connectCollaboration(room, {
+      getState: () => state,
+      receiveState(incoming) {
+        const merged = TimerState.merge(state, incoming);
+        if (merged !== state) {
+          applyState(merged);
+          collaboration.publish(state);
+        }
+      },
+      onPeers(count) {
+        presence.textContent = count
+          ? `${count + 1} connected · shared timer`
+          : "Only you connected · looking for peers";
+      },
+      onError,
+    });
+  } catch (error) {
+    if (generation !== connectionGeneration) return;
+    presence.textContent = "Sharing unavailable · timer works locally";
+    console.warn("Could not connect to shared timer", error);
   }
-  resetTimer();
 }
 
-toggle.addEventListener("click", () => state === "running" ? pause() : start());
+toggle.addEventListener("click", () => dispatch({ type: "toggle" }));
+reset.addEventListener("click", () => dispatch({ type: "reset" }));
+sound.addEventListener("click", ensureAudio);
 for (const option of durationOptions) {
-  option.addEventListener("click", () => selectDuration(option));
+  option.addEventListener("click", () => {
+    const durationMs = Number(option.dataset.seconds) * 1000;
+    if (durationMs !== state.durationMs) dispatch({ type: "duration", durationMs });
+  });
 }
-reset.addEventListener("click", resetTimer);
 document.addEventListener("keydown", (event) => {
   if (event.code !== "Space" || event.repeat || event.target instanceof HTMLButtonElement) return;
   event.preventDefault();
-  state === "running" ? pause() : start();
+  dispatch({ type: "toggle" });
+});
+document.addEventListener("visibilitychange", tick);
+window.addEventListener("pagehide", () => {
+  connectionGeneration++;
+  collaboration?.close();
+  collaboration = undefined;
+});
+window.addEventListener("pageshow", (event) => {
+  if (event.persisted) {
+    tick();
+    void connect();
+  }
 });
 
-render();
+tick();
+void connect();

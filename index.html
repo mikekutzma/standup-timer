@@ -34,9 +34,14 @@
       <button class="secondary" id="reset" type="button">Reset</button>
     </div>
 
-    <p class="hint">Press <kbd>Space</kbd> to start or pause</p>
+    <p class="hint">Press <kbd>Space</kbd> to start or pause for everyone</p>
+    <p class="presence" id="presence" role="status">Connecting to shared room…</p>
+    <button class="sound-option" id="sound" type="button">Enable sound</button>
   </main>
 
+  <div id="cursors" aria-hidden="true"></div>
+  <script src="timer-state.js"></script>
+  <script src="collaboration.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
